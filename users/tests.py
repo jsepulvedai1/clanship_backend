@@ -68,6 +68,8 @@ class NationwideCoverageTestCase(TestCase):
         from users.models import User, ProfessionalProfile
         self.setting = SystemSetting.get_settings()
         self.setting.nationwide_coverage_mode = False
+        self.setting.use_global_coverage_radius = False
+        self.setting.global_coverage_radius_km = 100
         self.setting.save()
 
         # Maestro en Santiago (lat -33.4489, lon -70.6693) con radio de 10 km
@@ -177,6 +179,113 @@ class NationwideCoverageTestCase(TestCase):
         res_ok = schema.execute(mutation_gql, context_value=request)
         self.assertIsNone(res_ok.errors)
         self.assertIsNotNone(res_ok.data['createJob']['job']['id'])
+
+    def test_global_coverage_radius_100km_editable_and_profile_fallback(self):
+        # Valparaíso (~98.5 km de Santiago) y Talca (~240 km de Santiago)
+        valpo_query = '''
+        query {
+          nearbyProfessionals(latitude: -33.0472, longitude: -71.6127) {
+            id
+            username
+            distance
+          }
+        }
+        '''
+        talca_query = '''
+        query {
+          nearbyProfessionals(latitude: -35.4264, longitude: -71.6554) {
+            id
+            username
+            distance
+          }
+        }
+        '''
+
+        # 1. Radio global activo en 100 km (aunque el maestro tiene service_radius=10)
+        self.setting.nationwide_coverage_mode = False
+        self.setting.use_global_coverage_radius = True
+        self.setting.global_coverage_radius_km = 100
+        self.setting.save()
+
+        res_valpo = schema.execute(valpo_query)
+        self.assertIsNone(res_valpo.errors)
+        self.assertEqual(len(res_valpo.data['nearbyProfessionals']), 1)
+
+        res_talca = schema.execute(talca_query)
+        self.assertIsNone(res_talca.errors)
+        self.assertEqual(len(res_talca.data['nearbyProfessionals']), 0)
+
+        # 2. Editar radio global a 50 km: ahora Valparaíso (~98.5 km) queda fuera
+        self.setting.global_coverage_radius_km = 50
+        self.setting.save()
+        res_valpo_50 = schema.execute(valpo_query)
+        self.assertIsNone(res_valpo_50.errors)
+        self.assertEqual(len(res_valpo_50.data['nearbyProfessionals']), 0)
+
+        # 3. Editar radio global a 260 km: ahora Talca (~240 km) aparece
+        self.setting.global_coverage_radius_km = 260
+        self.setting.save()
+        res_talca_260 = schema.execute(talca_query)
+        self.assertIsNone(res_talca_260.errors)
+        self.assertEqual(len(res_talca_260.data['nearbyProfessionals']), 1)
+
+        # 4. Desactivar radio global: vuelve a respetar el service_radius=10 del maestro
+        self.setting.use_global_coverage_radius = False
+        self.setting.save()
+        res_valpo_profile = schema.execute(valpo_query)
+        self.assertIsNone(res_valpo_profile.errors)
+        self.assertEqual(len(res_valpo_profile.data['nearbyProfessionals']), 0)
+
+    def test_update_coverage_settings_admin_mutation(self):
+        from users.models import User
+        from django.test import RequestFactory
+
+        admin_user = User.objects.create_user(
+            username='admin_coverage',
+            email='admin_coverage@test.com',
+            password='password123',
+            is_staff=True,
+            is_superuser=True,
+        )
+        rf = RequestFactory()
+        request = rf.post('/graphql/')
+        request.user = admin_user
+
+        mutation = '''
+        mutation {
+          updateCoverageSettings(
+            useGlobalCoverageRadius: true,
+            globalCoverageRadiusKm: 120,
+            nationwideCoverageMode: false
+          ) {
+            success
+            useGlobalCoverageRadius
+            globalCoverageRadiusKm
+            nationwideCoverageMode
+            message
+          }
+        }
+        '''
+        res = schema.execute(mutation, context_value=request)
+        self.assertIsNone(res.errors)
+        self.assertTrue(res.data['updateCoverageSettings']['success'])
+        self.assertTrue(res.data['updateCoverageSettings']['useGlobalCoverageRadius'])
+        self.assertEqual(res.data['updateCoverageSettings']['globalCoverageRadiusKm'], 120)
+        self.assertFalse(res.data['updateCoverageSettings']['nationwideCoverageMode'])
+
+        # Verificar que appConfig refleja los valores guardados
+        cfg_res = schema.execute('''
+        query {
+          appConfig {
+            useGlobalCoverageRadius
+            globalCoverageRadiusKm
+            nationwideCoverageMode
+          }
+        }
+        ''')
+        self.assertIsNone(cfg_res.errors)
+        self.assertTrue(cfg_res.data['appConfig']['useGlobalCoverageRadius'])
+        self.assertEqual(cfg_res.data['appConfig']['globalCoverageRadiusKm'], 120)
 
 
 class RegisterUserPhoneValidationTestCase(TestCase):
@@ -1970,6 +2079,233 @@ class AdminUpdateUserContactTestCase(TestCase):
         self.assertIsNone(res3.errors)
         spec_data3 = next(s for s in res3.data['specialties'] if s['name'] == 'BIENESTAR_TEST')
         self.assertEqual(spec_data3['tags'][0]['subtags'], [])
+
+
+class AdminBulkAvailabilityTestCase(TestCase):
+    def setUp(self):
+        from users.models import ProfessionalProfile
+
+        self.primary_admin = User.objects.create_user(
+            username='admin_primary',
+            email='admin@clanship.cl',
+            password='password123',
+            user_type=User.UserType.ADMIN,
+            is_staff=True,
+        )
+        self.other_admin = User.objects.create_user(
+            username='other_admin',
+            email='contacto@clanship.cl',
+            password='password123',
+            user_type=User.UserType.ADMIN,
+            is_staff=True,
+        )
+        self.customer = User.objects.create_user(
+            username='cliente_bulk',
+            email='cliente.bulk@example.com',
+            password='password123',
+            user_type=User.UserType.CUSTOMER,
+            is_available=True,
+        )
+        self.prof_active = User.objects.create_user(
+            username='maestro_activo',
+            email='activo@example.com',
+            password='password123',
+            user_type=User.UserType.PROFESSIONAL,
+            is_available=True,
+            is_emergency=True,
+        )
+        ProfessionalProfile.objects.create(user=self.prof_active, is_verified=True, verification_status='APPROVED')
+
+        self.prof_hidden = User.objects.create_user(
+            username='maestro_oculto',
+            email='oculto@example.com',
+            password='password123',
+            user_type=User.UserType.PROFESSIONAL,
+            is_available=False,
+            is_emergency=False,
+        )
+        ProfessionalProfile.objects.create(user=self.prof_hidden, is_verified=True, verification_status='APPROVED')
+
+    def _ctx(self, user=None, with_admin_header=False):
+        from types import SimpleNamespace
+        from django.contrib.auth.models import AnonymousUser
+        ctx = SimpleNamespace()
+        ctx.user = user if user is not None else AnonymousUser()
+        ctx.META = {'HTTP_X_CLANSHIP_ADMIN': 'clanship_superadmin_2026'} if with_admin_header else {}
+        return ctx
+
+    def test_paginated_professionals_filters_unavailable_on_map(self):
+        query = '''
+        query ($isAvailable: Boolean) {
+          paginatedProfessionals(isAvailable: $isAvailable) {
+            totalCount
+            results {
+              user {
+                id
+                isAvailable
+              }
+            }
+          }
+        }
+        '''
+        res_hidden = schema.execute(query, variables={'isAvailable': False}, context_value=self._ctx(self.primary_admin))
+        self.assertIsNone(res_hidden.errors)
+        hidden_ids = [int(r['user']['id']) for r in res_hidden.data['paginatedProfessionals']['results']]
+        self.assertEqual(hidden_ids, [self.prof_hidden.id])
+
+        res_active = schema.execute(query, variables={'isAvailable': True}, context_value=self._ctx(self.primary_admin))
+        self.assertIsNone(res_active.errors)
+        active_ids = [int(r['user']['id']) for r in res_active.data['paginatedProfessionals']['results']]
+        self.assertEqual(active_ids, [self.prof_active.id])
+
+    def test_bulk_availability_allowed_only_for_primary_admin(self):
+        mutation = '''
+        mutation ($isAvailable: Boolean!) {
+          adminBulkUpdateProfessionalsAvailability(isAvailable: $isAvailable) {
+            success
+            message
+            updatedCount
+            totalCount
+            isAvailable
+          }
+        }
+        '''
+        # Otro admin no puede ejecutar la acción
+        res_other = schema.execute(
+            mutation,
+            variables={'isAvailable': True},
+            context_value=self._ctx(self.other_admin, with_admin_header=True),
+        )
+        self.assertIsNotNone(res_other.errors)
+        self.assertIn('admin@clanship.cl', str(res_other.errors[0]))
+
+        # Anónimo con header X-Clanship-Admin tampoco puede
+        res_anon = schema.execute(
+            mutation,
+            variables={'isAvailable': True},
+            context_value=self._ctx(None, with_admin_header=True),
+        )
+        self.assertIsNotNone(res_anon.errors)
+
+        # admin@clanship.cl habilita a todos los maestros en el mapa
+        res_enable = schema.execute(
+            mutation,
+            variables={'isAvailable': True},
+            context_value=self._ctx(self.primary_admin),
+        )
+        self.assertIsNone(res_enable.errors)
+        data_enable = res_enable.data['adminBulkUpdateProfessionalsAvailability']
+        self.assertTrue(data_enable['success'])
+        self.assertEqual(data_enable['updatedCount'], 1)
+        self.assertEqual(data_enable['totalCount'], 2)
+        self.assertTrue(data_enable['isAvailable'])
+
+        self.prof_active.refresh_from_db()
+        self.prof_hidden.refresh_from_db()
+        self.assertTrue(self.prof_active.is_available)
+        self.assertTrue(self.prof_hidden.is_available)
+
+        # admin@clanship.cl deshabilita a todos los maestros del mapa (y limpia is_emergency, sin afectar clientes)
+        res_disable = schema.execute(
+            mutation,
+            variables={'isAvailable': False},
+            context_value=self._ctx(self.primary_admin),
+        )
+        self.assertIsNone(res_disable.errors)
+        data_disable = res_disable.data['adminBulkUpdateProfessionalsAvailability']
+        self.assertTrue(data_disable['success'])
+        self.assertEqual(data_disable['updatedCount'], 2)
+        self.assertEqual(data_disable['totalCount'], 2)
+        self.assertFalse(data_disable['isAvailable'])
+
+        self.prof_active.refresh_from_db()
+        self.prof_hidden.refresh_from_db()
+        self.customer.refresh_from_db()
+        self.assertFalse(self.prof_active.is_available)
+        self.assertFalse(self.prof_active.is_emergency)
+        self.assertFalse(self.prof_hidden.is_available)
+        self.assertTrue(self.customer.is_available)
+
+
+class QuotesFeatureFlagTestCase(TestCase):
+    def test_quotes_enabled_defaults_to_false_and_admin_can_toggle(self):
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+
+        setting = SystemSetting.get_settings()
+        self.assertFalse(setting.quotes_enabled)
+
+        app_config_query = """
+        query {
+          appConfig {
+            quotesEnabled
+          }
+        }
+        """
+        res_default = schema.execute(app_config_query)
+        self.assertIsNone(res_default.errors)
+        self.assertFalse(res_default.data["appConfig"]["quotesEnabled"])
+
+        regular_user = User.objects.create_user(
+            username="regular_quotes_flag",
+            email="regular_quotes_flag@test.com",
+            password="password123",
+            is_staff=False,
+            is_superuser=False,
+        )
+        admin_user = User.objects.create_user(
+            username="admin_quotes_flag",
+            email="admin_quotes_flag@test.com",
+            password="password123",
+            is_staff=True,
+            is_superuser=True,
+        )
+
+        mutation = """
+        mutation UpdateQuotesFlag($enabled: Boolean!) {
+          updateQuotesFeatureFlag(enabled: $enabled) {
+            success
+            enabled
+            message
+          }
+        }
+        """
+
+        rf = RequestFactory()
+        anon_req = rf.post("/graphql/")
+        anon_req.user = AnonymousUser()
+        res_anon = schema.execute(mutation, variables={"enabled": True}, context_value=anon_req)
+        self.assertIsNotNone(res_anon.errors)
+
+        non_admin_req = rf.post("/graphql/")
+        non_admin_req.user = regular_user
+        res_non_admin = schema.execute(mutation, variables={"enabled": True}, context_value=non_admin_req)
+        self.assertIsNotNone(res_non_admin.errors)
+
+        admin_req = rf.post("/graphql/")
+        admin_req.user = admin_user
+
+        res_enable = schema.execute(mutation, variables={"enabled": True}, context_value=admin_req)
+        self.assertIsNone(res_enable.errors)
+        self.assertTrue(res_enable.data["updateQuotesFeatureFlag"]["success"])
+        self.assertTrue(res_enable.data["updateQuotesFeatureFlag"]["enabled"])
+        self.assertTrue(SystemSetting.get_settings().quotes_enabled)
+
+        res_cfg_on = schema.execute(app_config_query)
+        self.assertIsNone(res_cfg_on.errors)
+        self.assertTrue(res_cfg_on.data["appConfig"]["quotesEnabled"])
+
+        res_disable = schema.execute(mutation, variables={"enabled": False}, context_value=admin_req)
+        self.assertIsNone(res_disable.errors)
+        self.assertTrue(res_disable.data["updateQuotesFeatureFlag"]["success"])
+        self.assertFalse(res_disable.data["updateQuotesFeatureFlag"]["enabled"])
+        self.assertFalse(SystemSetting.get_settings().quotes_enabled)
+
+        res_cfg_off = schema.execute(app_config_query)
+        self.assertIsNone(res_cfg_off.errors)
+        self.assertFalse(res_cfg_off.data["appConfig"]["quotesEnabled"])
+
+
 
 
 

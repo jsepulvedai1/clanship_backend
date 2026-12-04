@@ -138,7 +138,10 @@ class SystemSettingAdmin(ModelAdmin):
     list_display = (
         '__str__',
         'nationwide_coverage_mode',
+        'use_global_coverage_radius',
+        'global_coverage_radius_km',
         'municipality_code_registration_enabled',
+        'quotes_enabled',
         'referral_program_active',
         'referral_target_count',
         'referral_reward_plan',
@@ -148,15 +151,34 @@ class SystemSettingAdmin(ModelAdmin):
         'subscriptions_enabled_ios',
         'subscriptions_enabled_android',
     )
-    list_editable = ('nationwide_coverage_mode', 'municipality_code_registration_enabled')
+    list_editable = (
+        'nationwide_coverage_mode',
+        'use_global_coverage_radius',
+        'global_coverage_radius_km',
+        'municipality_code_registration_enabled',
+        'quotes_enabled',
+    )
     fieldsets = (
-        ('Cobertura Nacional (Periodo de Prueba Todo Chile)', {
-            'fields': ('nationwide_coverage_mode',),
-            'description': 'Si está activo, los clientes podrán ver a todos los maestros del país y solicitarles trabajos directamente, ignorando el radio de movilidad individual (service_radius) configurado por cada maestro.'
+        ('Cobertura y Radio de Búsqueda de Maestros', {
+            'fields': (
+                'use_global_coverage_radius',
+                'global_coverage_radius_km',
+                'nationwide_coverage_mode',
+            ),
+            'description': (
+                'Controla el radio en km con el que los maestros aparecen a los clientes y reciben solicitudes. '
+                'Prioridad: 1) Si "Modo Cobertura Nacional" está activo, todos los maestros aparecen en todo Chile sin límite de distancia. '
+                '2) Si "Usar radio de cobertura global" está activo, se usa el valor editable en km (por defecto 100 km) para todos los maestros. '
+                '3) Si ambos están desactivados, se respeta el radio individual (service_radius) configurado por cada maestro en su perfil.'
+            )
         }),
         ('Municipalidades (Feature Flag)', {
             'fields': ('municipality_code_registration_enabled',),
             'description': 'Activa o desactiva el campo opcional de código de municipalidad en el registro de maestros.'
+        }),
+        ('Cotizaciones (Feature Flag)', {
+            'fields': ('quotes_enabled',),
+            'description': 'Activa o desactiva la visibilidad del módulo de cotizaciones en las apps Cliente y Maestro.'
         }),
         ('Programa de Código de Asociados (Referidos)', {
             'fields': (

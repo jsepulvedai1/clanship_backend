@@ -245,8 +245,9 @@ def process_public_job_created_notifications(self, public_request_id):
                 Q(professional_profile__specialties__id=pub_req.specialty_id)
             ).distinct()
 
-        # 3. Filtrado por distancia (radio de cobertura del maestro vs distancia a la solicitud)
+        # 3. Filtrado por distancia (radio de cobertura efectivo vs distancia a la solicitud)
         nationwide_mode = SystemSetting.is_nationwide_coverage_active()
+        global_radius_km = None if nationwide_mode else SystemSetting.get_global_coverage_radius_km()
         eligible_professionals = []
 
         if not nationwide_mode and pub_req.latitude is not None and pub_req.longitude is not None:
@@ -258,7 +259,7 @@ def process_public_job_created_notifications(self, public_request_id):
                 if prof_profile and prof_profile.latitude is not None and prof_profile.longitude is not None:
                     prof_lat = float(prof_profile.latitude)
                     prof_lon = float(prof_profile.longitude)
-                    max_radius = float(prof_profile.service_radius or 30.0)
+                    max_radius = global_radius_km if global_radius_km is not None else float(prof_profile.service_radius or 30.0)
                     dist = _calculate_distance_km(prof_lat, prof_lon, req_lat, req_lon)
                     if dist <= max_radius:
                         eligible_professionals.append(prof)

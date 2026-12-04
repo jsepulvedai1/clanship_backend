@@ -588,10 +588,12 @@ class CreateJob(graphene.Mutation):
             if prof_profile.requires_plan_upgrade:
                 raise Exception("Este profesional no puede recibir nuevas solicitudes en este momento ya que debe actualizar su plan de suscripción.")
             from users.models import SystemSetting
-            nationwide_mode = SystemSetting.is_nationwide_coverage_active()
+            max_radius = SystemSetting.get_effective_coverage_radius_km(
+                prof_profile.service_radius,
+                default_radius=10.0,
+            )
 
-            if not nationwide_mode:
-                max_radius = prof_profile.service_radius or 10
+            if max_radius is not None:
                 cust_lat = user.latitude
                 cust_lon = user.longitude
                 prof_lat = prof_profile.latitude or professional.latitude
@@ -608,7 +610,7 @@ class CreateJob(graphene.Mutation):
 
                     dist = calc_dist(float(cust_lat), float(cust_lon), float(prof_lat), float(prof_lon))
                     if dist > max_radius:
-                        raise Exception(f"El profesional sólo ofrece servicio dentro de su radio de cobertura ({max_radius} km).")
+                        raise Exception(f"El profesional sólo ofrece servicio dentro de su radio de cobertura ({int(max_radius)} km).")
 
         # Check if an active job already exists between this customer and professional
         active_job = Job.objects.filter(
@@ -1030,10 +1032,12 @@ class Query(graphene.ObjectType):
                     )
 
             from users.models import SystemSetting
-            nationwide_mode = SystemSetting.is_nationwide_coverage_active()
+            max_radius = SystemSetting.get_effective_coverage_radius_km(
+                prof_profile.service_radius,
+                default_radius=30.0,
+            )
 
-            if not nationwide_mode and prof_profile.latitude and prof_profile.longitude:
-                max_radius = float(prof_profile.service_radius or 30.0)
+            if max_radius is not None and prof_profile.latitude and prof_profile.longitude:
                 lat = float(prof_profile.latitude)
                 lon = float(prof_profile.longitude)
                 lat_range = max_radius / 111.0

@@ -13,6 +13,8 @@ class PublicJobPushNotificationTestCase(TestCase):
         cache.clear()
         setting = SystemSetting.get_settings()
         setting.nationwide_coverage_mode = False
+        setting.use_global_coverage_radius = False
+        setting.global_coverage_radius_km = 100
         setting.save()
         cache.clear()
 
@@ -139,5 +141,31 @@ class PublicJobPushNotificationTestCase(TestCase):
         # Con modo nacional, ambos jardineros reciben la push
         self.assertIn(self.prof_near, notified_users)
         self.assertIn(self.prof_far, notified_users)
+
+    @patch('core.tasks.send_user_push_notification')
+    def test_global_100km_radius_notifies_far_gardener(self, mock_send_push):
+        setting = SystemSetting.get_settings()
+        setting.nationwide_coverage_mode = False
+        setting.use_global_coverage_radius = True
+        setting.global_coverage_radius_km = 100
+        setting.save()
+
+        pub_req = PublicJobRequest.objects.create(
+            customer=self.customer,
+            specialty=self.specialty_gardening,
+            title="Mantención de jardín",
+            description="Jardín grande",
+            address="Santiago Centro",
+            latitude=-33.4489,
+            longitude=-70.6693,
+            status=PublicJobRequest.Status.OPEN
+        )
+
+        process_public_job_created_notifications(pub_req.id)
+
+        notified_users = [call.kwargs['user'] for call in mock_send_push.call_args_list]
+        self.assertIn(self.prof_near, notified_users)
+        self.assertIn(self.prof_far, notified_users)
+        self.assertNotIn(self.prof_electric, notified_users)
         # El electricista sigue sin recibirla
         self.assertNotIn(self.prof_electric, notified_users)

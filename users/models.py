@@ -782,10 +782,25 @@ class SystemSetting(models.Model):
         verbose_name="Modo Cobertura Nacional (Todo Chile)",
         help_text="Si está activo, los clientes pueden ver y contratar a maestros de todo el país, ignorando los límites de radio de movilidad individuales."
     )
+    use_global_coverage_radius = models.BooleanField(
+        default=True,
+        verbose_name="Usar radio de cobertura global",
+        help_text="Si está activo, todos los maestros aparecen a los clientes dentro del radio global configurado (por defecto 100 km), ignorando el radio individual del perfil. Si está desactivado, se respetan los km configurados por cada maestro en su perfil."
+    )
+    global_coverage_radius_km = models.PositiveIntegerField(
+        default=100,
+        verbose_name="Radio de cobertura global (km)",
+        help_text="Distancia máxima en kilómetros cuando 'Usar radio de cobertura global' está activo (editable, por defecto 100 km)."
+    )
     municipality_code_registration_enabled = models.BooleanField(
         default=False,
         verbose_name="Habilitar código de municipalidad en registro",
         help_text="Si está activo, muestra el campo opcional '¿Perteneces a una municipalidad? Ingresa el código' en el registro de maestros y permite asociarlos por código."
+    )
+    quotes_enabled = models.BooleanField(
+        default=False,
+        verbose_name="Habilitar cotizaciones",
+        help_text="Si está activo, muestra el botón 'Cotizar' y el apartado 'Cotizaciones' en la app Cliente, y 'Ver Cotizaciones' y el tab de navegación 'Cotizaciones' en la app Maestro. Mantener desactivado hasta nuevo aviso."
     )
     subscriptions_enabled_ios = models.BooleanField(
         default=False,
@@ -972,6 +987,39 @@ class SystemSetting(models.Model):
         except Exception:
             db_active = False
         return db_active or getattr(settings, 'NATIONWIDE_COVERAGE_MODE', False)
+
+    @classmethod
+    def get_global_coverage_radius_km(cls):
+        """
+        Retorna el radio global en km si 'use_global_coverage_radius' está activo,
+        o None si se debe respetar el radio configurado por cada maestro en su perfil.
+        """
+        try:
+            setting = cls.get_settings()
+            if getattr(setting, 'use_global_coverage_radius', False):
+                radius = getattr(setting, 'global_coverage_radius_km', 100)
+                return float(max(1, int(radius))) if radius else 100.0
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def get_effective_coverage_radius_km(cls, profile_service_radius=None, default_radius=10.0):
+        """
+        Retorna el radio efectivo de cobertura en km, o None si el modo cobertura nacional está activo.
+        Prioridad:
+        1. nationwide_coverage_mode=True -> None (Todo Chile / sin límite)
+        2. use_global_coverage_radius=True -> global_coverage_radius_km (ej: 100 km)
+        3. Por defecto -> radio individual configurado por el maestro (profile_service_radius)
+        """
+        if cls.is_nationwide_coverage_active():
+            return None
+        global_radius = cls.get_global_coverage_radius_km()
+        if global_radius is not None:
+            return global_radius
+        if profile_service_radius is not None:
+            return float(profile_service_radius)
+        return float(default_radius)
 
 
 class AssociateReferral(models.Model):

@@ -494,6 +494,10 @@ class AppConfigType(graphene.ObjectType):
     support_hours = graphene.String()
     add_photo_icon_url = graphene.String()
     municipality_code_registration_enabled = graphene.Boolean()
+    quotes_enabled = graphene.Boolean()
+    nationwide_coverage_mode = graphene.Boolean()
+    use_global_coverage_radius = graphene.Boolean()
+    global_coverage_radius_km = graphene.Int()
 
 
 def attach_job_counts_to_users(users):
@@ -731,6 +735,10 @@ class Query(graphene.ObjectType):
             support_hours=setting.support_hours,
             add_photo_icon_url=setting.add_photo_icon_url,
             municipality_code_registration_enabled=setting.municipality_code_registration_enabled,
+            quotes_enabled=setting.quotes_enabled,
+            nationwide_coverage_mode=setting.nationwide_coverage_mode,
+            use_global_coverage_radius=setting.use_global_coverage_radius,
+            global_coverage_radius_km=setting.global_coverage_radius_km,
         )
 
     def resolve_max_specialties_per_tradesman(self, info):
@@ -1178,6 +1186,7 @@ class Query(graphene.ObjectType):
 
         from .models import SystemSetting
         nationwide_mode = SystemSetting.is_nationwide_coverage_active()
+        global_radius_km = None if nationwide_mode else SystemSetting.get_global_coverage_radius_km()
 
         if nationwide_mode:
             filtered_queryset = queryset.select_related(
@@ -1193,8 +1202,9 @@ class Query(graphene.ObjectType):
             )
         else:
             # Cálculo aproximado de Bounding Box (1 grado latitud ~ 111km)
-            lat_range = radius_km / 111.0
-            lon_range = radius_km / (111.0 * cos(radians(latitude)))
+            bbox_radius = min(radius_km, global_radius_km) if global_radius_km is not None else radius_km
+            lat_range = bbox_radius / 111.0
+            lon_range = bbox_radius / (111.0 * cos(radians(latitude)))
 
             filtered_queryset = queryset.filter(
                 Q(professional_profile__latitude__range=(latitude - lat_range, latitude + lat_range),
@@ -1250,12 +1260,13 @@ class Query(graphene.ObjectType):
                 return 1
             return 0
 
-        # Filtrar profesionales según su propio radio de movilidad/servicio (service_radius)
+        # Filtrar profesionales según radio global configurado o su propio radio de movilidad/servicio (service_radius)
         if not nationwide_mode:
             in_radius_results = []
             for user in results:
                 prof = getattr(user, 'professional_profile', None)
-                max_radius = prof.service_radius if (prof and prof.service_radius is not None) else 10
+                prof_radius = prof.service_radius if (prof and prof.service_radius is not None) else 10
+                max_radius = global_radius_km if global_radius_km is not None else prof_radius
                 if user.distance <= max_radius:
                     in_radius_results.append(user)
             results = in_radius_results
@@ -3580,6 +3591,78 @@ def _require_admin(info):
         raise UserFacingError('No autorizado. Se requieren permisos de administrador.', code='FORBIDDEN')
 
 
+PRIMARY_ADMIN_EMAIL = 'admin@clanship.cl'
+
+
+def _require_primary_admin(info):
+    """
+    Verifica que el solicitante esté autenticado como la cuenta principal admin@clanship.cl.
+    """
+    request_user = getattr(info.context, 'user', None)
+    if not request_user or request_user.is_anonymous:
+        raise UserFacingError(
+            'No autorizado. Esta acción está restringida exclusivamente a admin@clanship.cl.',
+            code='FORBIDDEN',
+        )
+    email = (getattr(request_user, 'email', '') or '').strip().lower()
+    username = (getattr(request_user, 'username', '') or '').strip().lower()
+    is_admin_role = bool(
+        request_user.is_staff
+        or request_user.is_superuser
+        or getattr(request_user, 'user_type', None) == 'ADMIN'
+    )
+    if not is_admin_role or (email != PRIMARY_ADMIN_EMAIL and username != PRIMARY_ADMIN_EMAIL):
+        raise UserFacingError(
+            'No autorizado. Esta acción está restringida exclusivamente a admin@clanship.cl.',
+            code='FORBIDDEN',
+        )
+
+
+class AdminBulkUpdateProfessionalsAvailability(graphene.Mutation):
+    """
+    Habilita o deshabilita masivamente en el mapa (is_available) a todos los maestros.
+    Restringido exclusivamente a la cuenta admin@clanship.cl.
+    """
+    class Arguments:
+        is_available = graphene.Boolean(required=True)
+
+    success = graphene.Boolean()
+    message = graphene.String()
+    updated_count = graphene.Int()
+    total_count = graphene.Int()
+    is_available = graphene.Boolean()
+
+    def mutate(self, info, is_available):
+        _require_primary_admin(info)
+
+        qs = User.objects.filter(professional_profile__isnull=False)
+        total_count = qs.count()
+
+        if is_available:
+            updated_count = qs.filter(is_available=False).update(is_available=True)
+            message = (
+                f'Se habilitaron {updated_count} maestros en el mapa '
+                f'({total_count} maestros disponibles en total).'
+            )
+        else:
+            updated_count = qs.filter(Q(is_available=True) | Q(is_emergency=True)).update(
+                is_available=False,
+                is_emergency=False,
+            )
+            message = (
+                f'Se ocultaron {updated_count} maestros del mapa '
+                f'({total_count} maestros deshabilitados en total).'
+            )
+
+        return AdminBulkUpdateProfessionalsAvailability(
+            success=True,
+            message=message,
+            updated_count=updated_count,
+            total_count=total_count,
+            is_available=bool(is_available),
+        )
+
+
 def _save_municipality_logo(municipality, logo_base64, logo_filename=None):
     """
     Decodifica un logo en base64 (data URL o base64 puro) y lo guarda en municipality.logo.
@@ -3848,6 +3931,91 @@ class UpdateMunicipalityRegistrationFlag(graphene.Mutation):
         )
 
 
+class UpdateQuotesFeatureFlag(graphene.Mutation):
+    """
+    Activa o desactiva el feature flag de cotizaciones en las apps Cliente y Maestro.
+    """
+    class Arguments:
+        enabled = graphene.Boolean(required=True)
+
+    success = graphene.Boolean()
+    enabled = graphene.Boolean()
+    message = graphene.String()
+
+    def mutate(self, info, enabled):
+        _require_admin(info)
+        from .models import SystemSetting
+        setting = SystemSetting.objects.first() or SystemSetting.objects.create()
+        setting.quotes_enabled = bool(enabled)
+        setting.save(update_fields=['quotes_enabled'])
+        state_text = 'habilitadas' if setting.quotes_enabled else 'deshabilitadas'
+        return UpdateQuotesFeatureFlag(
+            success=True,
+            enabled=setting.quotes_enabled,
+            message=f'Cotizaciones {state_text}.',
+        )
+
+
+class UpdateCoverageSettings(graphene.Mutation):
+    """
+    Actualiza la configuración global de radio de cobertura para la búsqueda y contratación de maestros.
+    """
+    class Arguments:
+        use_global_coverage_radius = graphene.Boolean(required=False)
+        global_coverage_radius_km = graphene.Int(required=False)
+        nationwide_coverage_mode = graphene.Boolean(required=False)
+
+    success = graphene.Boolean()
+    use_global_coverage_radius = graphene.Boolean()
+    global_coverage_radius_km = graphene.Int()
+    nationwide_coverage_mode = graphene.Boolean()
+    message = graphene.String()
+
+    def mutate(
+        self,
+        info,
+        use_global_coverage_radius=None,
+        global_coverage_radius_km=None,
+        nationwide_coverage_mode=None,
+    ):
+        _require_admin(info)
+        from .models import SystemSetting
+        setting = SystemSetting.objects.first() or SystemSetting.objects.create()
+        update_fields = []
+
+        if use_global_coverage_radius is not None:
+            setting.use_global_coverage_radius = bool(use_global_coverage_radius)
+            update_fields.append('use_global_coverage_radius')
+
+        if global_coverage_radius_km is not None:
+            if int(global_coverage_radius_km) < 1:
+                raise UserFacingError('El radio de cobertura global debe ser de al menos 1 km.')
+            setting.global_coverage_radius_km = int(global_coverage_radius_km)
+            update_fields.append('global_coverage_radius_km')
+
+        if nationwide_coverage_mode is not None:
+            setting.nationwide_coverage_mode = bool(nationwide_coverage_mode)
+            update_fields.append('nationwide_coverage_mode')
+
+        if update_fields:
+            setting.save(update_fields=update_fields)
+
+        if setting.nationwide_coverage_mode:
+            msg = 'Modo cobertura nacional (Todo Chile) activo.'
+        elif setting.use_global_coverage_radius:
+            msg = f'Radio de cobertura global activo ({setting.global_coverage_radius_km} km).'
+        else:
+            msg = 'Usando el radio de cobertura configurado por cada maestro en su perfil.'
+
+        return UpdateCoverageSettings(
+            success=True,
+            use_global_coverage_radius=setting.use_global_coverage_radius,
+            global_coverage_radius_km=setting.global_coverage_radius_km,
+            nationwide_coverage_mode=setting.nationwide_coverage_mode,
+            message=msg,
+        )
+
+
 class UnlinkTradesmanMunicipality(graphene.Mutation):
     """
     Desvincula un maestro de su municipalidad asociada.
@@ -3889,11 +4057,14 @@ class Mutation(graphene.ObjectType):
     register_and_complete_client_onboarding = RegisterAndCompleteClientOnboarding.Field()
     update_profile = UpdateProfile.Field()
     admin_update_user = AdminUpdateUser.Field()
+    admin_bulk_update_professionals_availability = AdminBulkUpdateProfessionalsAvailability.Field()
     create_municipality = CreateMunicipality.Field()
     update_municipality = UpdateMunicipality.Field()
     assign_tradesman_municipality = AssignTradesmanMunicipality.Field()
     unlink_tradesman_municipality = UnlinkTradesmanMunicipality.Field()
     update_municipality_registration_flag = UpdateMunicipalityRegistrationFlag.Field()
+    update_quotes_feature_flag = UpdateQuotesFeatureFlag.Field()
+    update_coverage_settings = UpdateCoverageSettings.Field()
     register_user = RegisterUser.Field()
     toggle_favorite = ToggleFavorite.Field()
     update_availability = UpdateAvailability.Field()
