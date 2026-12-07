@@ -2,7 +2,7 @@ import uuid
 import graphene
 from graphene_django import DjangoObjectType
 from django.conf import settings
-from .models import User, Specialty, Municipality, ProfessionalProfile, Tag, SubTag, ProfessionalPhoto, ProfessionalDocument, SubscriptionPlan, UserAddress, PasswordResetOTP, UserDevice, SystemSetting, UserReport, ReferralProgramContent, Banner
+from .models import User, Specialty, Municipality, ProfessionalProfile, Tag, SubTag, ProfessionalPhoto, ProfessionalDocument, SubscriptionPlan, UserAddress, PasswordResetOTP, UserDevice, SystemSetting, UserReport, ReferralProgramContent, Banner, SeasonalCampaign
 import graphql_jwt
 from graphql_jwt.decorators import login_required
 from decimal import Decimal
@@ -480,6 +480,48 @@ class BannerType(DjangoObjectType):
         return None
 
 
+class SeasonalCampaignType(DjangoObjectType):
+    is_currently_live = graphene.Boolean()
+
+    class Meta:
+        model = SeasonalCampaign
+        fields = (
+            "id",
+            "name",
+            "season_type",
+            "app_type",
+            "is_active",
+            "start_date",
+            "end_date",
+            "priority",
+            "primary_color",
+            "secondary_color",
+            "accent_color",
+            "header_gradient_start",
+            "header_gradient_end",
+            "search_bar_border_color",
+            "nav_center_color",
+            "show_logo_badge",
+            "show_top_garland",
+            "garland_position",
+            "show_decorative_divider",
+            "show_card_decorations",
+            "show_bottom_decorations",
+            "show_avatar_ornament",
+            "show_nav_center_decoration",
+            "particle_effect",
+            "greeting_prefix",
+            "promo_banner_title",
+            "promo_banner_subtitle",
+            "promo_banner_cta_text",
+            "promo_banner_action_type",
+            "promo_banner_action_value",
+        )
+
+    def resolve_is_currently_live(self, info):
+        return bool(self.is_currently_live)
+
+
 class AppConfigType(graphene.ObjectType):
     subscriptions_enabled_ios = graphene.Boolean()
     subscriptions_enabled_android = graphene.Boolean()
@@ -653,6 +695,11 @@ class Query(graphene.ObjectType):
         platform=graphene.String(),
         app_version=graphene.String(),
     )
+    seasonal_campaigns = graphene.List(SeasonalCampaignType)
+
+    def resolve_seasonal_campaigns(self, info):
+        _require_admin(info)
+        return SeasonalCampaign.objects.all().order_by('-is_active', '-priority', '-start_date', '-id')
 
     def resolve_banners(self, info, app_type=None, is_active=None, municipality_id=None):
         from django.db.models import Case, IntegerField, Value, When
@@ -4045,6 +4092,171 @@ class UnlinkTradesmanMunicipality(graphene.Mutation):
         )
 
 
+def _invalidate_seasonal_cache():
+    for key in ('seasonal_cfg_CLIENT', 'seasonal_cfg_TRADESMAN', 'seasonal_cfg_ALL'):
+        try:
+            cache.delete(key)
+        except Exception:
+            pass
+    try:
+        if hasattr(cache, 'delete_pattern'):
+            cache.delete_pattern('*seasonal_cfg_*')
+    except Exception:
+        pass
+
+
+class ToggleChristmasCampaign(graphene.Mutation):
+    """
+    Interruptor maestro para encender o apagar por completo el diseño de Navidad
+    en ambas apps (Cliente y Maestro) desde el panel administrativo.
+    """
+    class Arguments:
+        enabled = graphene.Boolean(required=True)
+
+    success = graphene.Boolean()
+    enabled = graphene.Boolean()
+    message = graphene.String()
+    campaign = graphene.Field(SeasonalCampaignType)
+
+    def mutate(self, info, enabled):
+        _require_admin(info)
+        from datetime import datetime, timedelta
+        from django.utils import timezone
+
+        now = timezone.now()
+
+        if not enabled:
+            navidad_qs = SeasonalCampaign.objects.filter(
+                season_type=SeasonalCampaign.SeasonType.NAVIDAD
+            )
+            latest_camp = navidad_qs.order_by('-priority', '-id').first()
+            navidad_qs.filter(is_active=True).update(is_active=False)
+            if latest_camp:
+                latest_camp.refresh_from_db()
+            _invalidate_seasonal_cache()
+            return ToggleChristmasCampaign(
+                success=True,
+                enabled=False,
+                message='Navidad desactivada por completo. Las apps volverán al diseño normal.',
+                campaign=latest_camp,
+            )
+
+        # Activar Navidad: reutilizar campaña existente o crear una nueva lista para ambas apps
+        campaign = (
+            SeasonalCampaign.objects.filter(
+                season_type=SeasonalCampaign.SeasonType.NAVIDAD
+            )
+            .order_by('-priority', '-id')
+            .first()
+        )
+        tz = timezone.get_current_timezone()
+        default_start = timezone.make_aware(datetime(now.year, 12, 1, 0, 0, 0), tz)
+        default_end = timezone.make_aware(datetime(now.year + 1, 1, 7, 23, 59, 59), tz)
+        if now < default_start:
+            default_start = now - timedelta(hours=1)
+        if now > default_end:
+            default_end = now + timedelta(days=35)
+
+        if campaign is None:
+            campaign = SeasonalCampaign.objects.create(
+                name=f'Navidad Clanship {now.year}',
+                season_type=SeasonalCampaign.SeasonType.NAVIDAD,
+                app_type=SeasonalCampaign.AppType.ALL,
+                is_active=True,
+                start_date=default_start,
+                end_date=default_end,
+                priority=10,
+                show_logo_badge=False,
+                show_top_garland=True,
+                garland_position=SeasonalCampaign.GarlandPosition.TOP,
+                show_decorative_divider=True,
+                show_card_decorations=True,
+                show_bottom_decorations=True,
+                show_avatar_ornament=True,
+                show_nav_center_decoration=True,
+                particle_effect=SeasonalCampaign.ParticleEffect.NONE,
+            )
+        else:
+            campaign.is_active = True
+            campaign.app_type = SeasonalCampaign.AppType.ALL
+            if campaign.start_date > now:
+                campaign.start_date = now - timedelta(minutes=5)
+            if campaign.end_date <= now:
+                campaign.end_date = default_end
+            campaign.save()
+
+        _invalidate_seasonal_cache()
+        return ToggleChristmasCampaign(
+            success=True,
+            enabled=True,
+            message='Diseño de Navidad activado para Cliente y Maestro.',
+            campaign=campaign,
+        )
+
+
+class ToggleSeasonalCampaign(graphene.Mutation):
+    """
+    Actualiza el estado activo y los interruptores visuales de una campaña de temporada.
+    """
+    class Arguments:
+        campaign_id = graphene.ID(required=True)
+        is_active = graphene.Boolean(required=False)
+        show_top_garland = graphene.Boolean(required=False)
+        show_decorative_divider = graphene.Boolean(required=False)
+        show_card_decorations = graphene.Boolean(required=False)
+        show_bottom_decorations = graphene.Boolean(required=False)
+        show_avatar_ornament = graphene.Boolean(required=False)
+        show_nav_center_decoration = graphene.Boolean(required=False)
+
+    success = graphene.Boolean()
+    message = graphene.String()
+    campaign = graphene.Field(SeasonalCampaignType)
+
+    def mutate(
+        self,
+        info,
+        campaign_id,
+        is_active=None,
+        show_top_garland=None,
+        show_decorative_divider=None,
+        show_card_decorations=None,
+        show_bottom_decorations=None,
+        show_avatar_ornament=None,
+        show_nav_center_decoration=None,
+    ):
+        _require_admin(info)
+        try:
+            campaign = SeasonalCampaign.objects.get(pk=campaign_id)
+        except SeasonalCampaign.DoesNotExist:
+            raise UserFacingError('Campaña de temporada no encontrada.')
+
+        updates = {
+            'is_active': is_active,
+            'show_top_garland': show_top_garland,
+            'show_decorative_divider': show_decorative_divider,
+            'show_card_decorations': show_card_decorations,
+            'show_bottom_decorations': show_bottom_decorations,
+            'show_avatar_ornament': show_avatar_ornament,
+            'show_nav_center_decoration': show_nav_center_decoration,
+        }
+        changed_fields = []
+        for field_name, val in updates.items():
+            if val is not None:
+                setattr(campaign, field_name, bool(val))
+                changed_fields.append(field_name)
+
+        if changed_fields:
+            campaign.save(update_fields=changed_fields + ['updated_at'])
+            _invalidate_seasonal_cache()
+
+        state_label = 'activada' if campaign.is_active else 'desactivada'
+        return ToggleSeasonalCampaign(
+            success=True,
+            message=f"Campaña '{campaign.name}' {state_label} y actualizada.",
+            campaign=campaign,
+        )
+
+
 class Mutation(graphene.ObjectType):
     token_auth = CustomObtainJSONWebToken.Field()
     verify_token = graphql_jwt.Verify.Field()
@@ -4065,6 +4277,8 @@ class Mutation(graphene.ObjectType):
     update_municipality_registration_flag = UpdateMunicipalityRegistrationFlag.Field()
     update_quotes_feature_flag = UpdateQuotesFeatureFlag.Field()
     update_coverage_settings = UpdateCoverageSettings.Field()
+    toggle_christmas_campaign = ToggleChristmasCampaign.Field()
+    toggle_seasonal_campaign = ToggleSeasonalCampaign.Field()
     register_user = RegisterUser.Field()
     toggle_favorite = ToggleFavorite.Field()
     update_availability = UpdateAvailability.Field()
