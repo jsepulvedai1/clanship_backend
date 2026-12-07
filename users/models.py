@@ -1682,6 +1682,31 @@ class SeasonalCampaign(models.Model):
         help_text="Controla si las guirnaldas aparecen arriba (en la barra superior), abajo (en el card principal), o en ambos lugares."
     )
     custom_garland_image = models.FileField(upload_to="seasonal/garlands/", blank=True, null=True, verbose_name="Imagen de guirnalda personalizada (PNG)", help_text="Opcional: PNG transparente que reemplaza la guirnalda automática.")
+    show_decorative_divider = models.BooleanField(
+        default=True,
+        verbose_name="¿Mostrar separador decorativo?",
+        help_text="Muestra la cinta/lazo decorativo debajo del encabezado principal (ej. Navidad en app Cliente)."
+    )
+    show_card_decorations = models.BooleanField(
+        default=True,
+        verbose_name="¿Mostrar decoración en tarjetas?",
+        help_text="Activa los marcos festivos en las tarjetas de profesionales (Cliente) y en el cuadro destacado de disponibilidad (Maestro)."
+    )
+    show_bottom_decorations = models.BooleanField(
+        default=True,
+        verbose_name="¿Mostrar decoraciones inferiores?",
+        help_text="Muestra elementos festivos sobre la barra de navegación (bastones navideños en Maestro y regalos en Ajustes)."
+    )
+    show_avatar_ornament = models.BooleanField(
+        default=True,
+        verbose_name="¿Mostrar adorno en avatar de Ajustes?",
+        help_text="Convierte la foto de perfil en Ajustes en una esfera navideña con gancho dorado."
+    )
+    show_nav_center_decoration = models.BooleanField(
+        default=True,
+        verbose_name="¿Mostrar esfera en botón central de navegación?",
+        help_text="Reemplaza el botón central del menú inferior de la app Cliente por una esfera navideña (si no hay icono personalizado)."
+    )
     particle_effect = models.CharField(max_length=20, choices=ParticleEffect.choices, default=ParticleEffect.NONE, verbose_name="Efecto de partículas")
 
     # Textos y mensajes dinámicos

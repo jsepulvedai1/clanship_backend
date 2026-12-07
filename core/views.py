@@ -1,3 +1,4 @@
+from django.core.mail import EmailMultiAlternatives
 import json
 import logging
 from django.http import JsonResponse
@@ -351,6 +352,11 @@ def seasonal_config_api_view(request):
                 'show_garland_top': campaign.show_top_garland and campaign.garland_position in ['BOTH', 'TOP'],
                 'show_garland_bottom': campaign.show_top_garland and campaign.garland_position in ['BOTH', 'BOTTOM'],
                 'custom_garland_url': custom_garland_url,
+                'show_decorative_divider': campaign.show_decorative_divider,
+                'show_card_decorations': campaign.show_card_decorations,
+                'show_bottom_decorations': campaign.show_bottom_decorations,
+                'show_avatar_ornament': campaign.show_avatar_ornament,
+                'show_nav_center_decoration': campaign.show_nav_center_decoration,
                 'banner_image_url': banner_image_url,
                 'stat_cards_bg_image_url': stat_cards_bg_image_url,
                 'stat_card_active_bg_image_url': stat_card_active_bg_image_url,

@@ -14,16 +14,18 @@ class SeasonalCampaignAdmin(ModelAdmin):
         'season_type',
         'app_type',
         'is_active',
-        'show_logo_badge',
+        'show_top_garland',
         'display_live_status',
         'start_date',
         'end_date',
         'priority',
         'particle_effect',
     )
-    list_filter = ('is_active', 'show_logo_badge', 'season_type', 'app_type', 'particle_effect')
+    list_editable = ('is_active', 'show_top_garland')
+    list_filter = ('is_active', 'show_top_garland', 'show_logo_badge', 'season_type', 'app_type', 'particle_effect')
     search_fields = ('name', 'greeting_prefix', 'promo_banner_title')
     filter_horizontal = ('featured_tags',)
+    actions = ('activate_selected_campaigns', 'deactivate_selected_campaigns')
 
     fieldsets = (
         ('Configuración General', {
@@ -70,9 +72,11 @@ class SeasonalCampaignAdmin(ModelAdmin):
                 ('stat_card_rejected_image_opacity', 'stat_card_scheduled_image_opacity'),
                 ('show_top_garland', 'garland_position'),
                 'custom_garland_image',
+                ('show_decorative_divider', 'show_card_decorations'),
+                ('show_bottom_decorations', 'show_avatar_ornament', 'show_nav_center_decoration'),
                 'particle_effect',
             ),
-            'description': 'Configura elementos visuales decorativos como insignias sobre el logo, iconos de navegación, fondos de tarjetas y guirnaldas.'
+            'description': 'Configura elementos visuales decorativos como insignias sobre el logo, iconos de navegación, fondos de tarjetas, guirnaldas y adornos navideños.'
         }),
         ('Textos Promocionales y Llamados a la Acción', {
             'fields': (
@@ -99,6 +103,30 @@ class SeasonalCampaignAdmin(ModelAdmin):
             return "Inactiva (Apagada)", "danger"
         else:
             return "Fuera de Rango de Fechas", "warning"
+
+    @admin.action(description="Activar campañas seleccionadas")
+    def activate_selected_campaigns(self, request, queryset):
+        from django.core.cache import cache
+        updated = queryset.update(is_active=True)
+        for key in ("seasonal_cfg_CLIENT", "seasonal_cfg_TRADESMAN", "seasonal_cfg_ALL"):
+            cache.delete(key)
+        self.message_user(
+            request,
+            f"{updated} campaña(s) activada(s) y caché actualizada.",
+            messages.SUCCESS,
+        )
+
+    @admin.action(description="Desactivar campañas seleccionadas (restaurar diseño normal)")
+    def deactivate_selected_campaigns(self, request, queryset):
+        from django.core.cache import cache
+        updated = queryset.update(is_active=False)
+        for key in ("seasonal_cfg_CLIENT", "seasonal_cfg_TRADESMAN", "seasonal_cfg_ALL"):
+            cache.delete(key)
+        self.message_user(
+            request,
+            f"{updated} campaña(s) desactivada(s). Las apps volverán al diseño normal.",
+            messages.SUCCESS,
+        )
 
 @admin.register(AppVersionConfig)
 class AppVersionConfigAdmin(ModelAdmin):
