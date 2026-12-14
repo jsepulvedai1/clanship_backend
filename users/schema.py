@@ -540,6 +540,10 @@ class AppConfigType(graphene.ObjectType):
     nationwide_coverage_mode = graphene.Boolean()
     use_global_coverage_radius = graphene.Boolean()
     global_coverage_radius_km = graphene.Int()
+    startup_sound_client_enabled = graphene.Boolean()
+    startup_sound_client_url = graphene.String()
+    startup_sound_tradesman_enabled = graphene.Boolean()
+    startup_sound_tradesman_url = graphene.String()
 
 
 def attach_job_counts_to_users(users):
@@ -786,6 +790,10 @@ class Query(graphene.ObjectType):
             nationwide_coverage_mode=setting.nationwide_coverage_mode,
             use_global_coverage_radius=setting.use_global_coverage_radius,
             global_coverage_radius_km=setting.global_coverage_radius_km,
+            startup_sound_client_enabled=setting.startup_sound_client_enabled,
+            startup_sound_client_url=setting.get_startup_sound_url('client', getattr(info, 'context', None)),
+            startup_sound_tradesman_enabled=setting.startup_sound_tradesman_enabled,
+            startup_sound_tradesman_url=setting.get_startup_sound_url('tradesman', getattr(info, 'context', None)),
         )
 
     def resolve_max_specialties_per_tradesman(self, info):
@@ -4063,6 +4071,173 @@ class UpdateCoverageSettings(graphene.Mutation):
         )
 
 
+def _save_startup_sound_file(setting, field_name, audio_base64, audio_filename=None):
+    """
+    Decodifica un audio en base64 (data URL o base64 puro) y lo guarda en el FileField indicado de SystemSetting.
+    """
+    import base64
+    import time
+    from django.core.files.base import ContentFile
+
+    allowed_exts = {'mp3', 'wav', 'm4a', 'ogg', 'aac'}
+    mime_ext_map = {
+        'mpeg': 'mp3',
+        'mp3': 'mp3',
+        'wav': 'wav',
+        'x-wav': 'wav',
+        'wave': 'wav',
+        'mp4': 'm4a',
+        'm4a': 'm4a',
+        'x-m4a': 'm4a',
+        'ogg': 'ogg',
+        'aac': 'aac',
+    }
+    ext = 'mp3'
+    raw_b64 = (audio_base64 or '').strip()
+
+    if ';base64,' in raw_b64:
+        header, audio_str = raw_b64.split(';base64,', 1)
+        mime_sub = header.split('/')[-1].lower().strip()
+        if mime_sub in mime_ext_map:
+            ext = mime_ext_map[mime_sub]
+        elif audio_filename and '.' in audio_filename:
+            candidate = audio_filename.rsplit('.', 1)[-1].lower().strip()
+            if candidate in allowed_exts:
+                ext = candidate
+    else:
+        audio_str = raw_b64
+        if audio_filename and '.' in audio_filename:
+            candidate = audio_filename.rsplit('.', 1)[-1].lower().strip()
+            if candidate in allowed_exts:
+                ext = candidate
+
+    try:
+        decoded = base64.b64decode(audio_str)
+    except Exception:
+        raise UserFacingError('El archivo de audio no tiene un formato base64 válido.', code='INVALID_AUDIO')
+
+    if not decoded:
+        raise UserFacingError('El archivo de audio está vacío.', code='INVALID_AUDIO')
+
+    if len(decoded) > 5 * 1024 * 1024:
+        raise UserFacingError('El archivo de audio no puede superar los 5 MB.', code='AUDIO_TOO_LARGE')
+
+    file_field = getattr(setting, field_name)
+    if file_field:
+        file_field.delete(save=False)
+
+    app_label = 'tradesman' if 'tradesman' in field_name else 'client'
+    file_name = f"startup_sound_{app_label}_{int(time.time())}.{ext}"
+    file_field.save(file_name, ContentFile(decoded), save=False)
+
+
+class UpdateStartupSoundSettings(graphene.Mutation):
+    """
+    Actualiza la configuración del sonido de inicio (al llegar al Home) para App Cliente y App Maestro.
+    """
+    class Arguments:
+        client_enabled = graphene.Boolean(required=False)
+        client_audio_url = graphene.String(required=False)
+        client_audio_base64 = graphene.String(required=False)
+        client_audio_filename = graphene.String(required=False)
+        clear_client_audio_file = graphene.Boolean(required=False)
+        tradesman_enabled = graphene.Boolean(required=False)
+        tradesman_audio_url = graphene.String(required=False)
+        tradesman_audio_base64 = graphene.String(required=False)
+        tradesman_audio_filename = graphene.String(required=False)
+        clear_tradesman_audio_file = graphene.Boolean(required=False)
+
+    success = graphene.Boolean()
+    startup_sound_client_enabled = graphene.Boolean()
+    startup_sound_client_url = graphene.String()
+    startup_sound_tradesman_enabled = graphene.Boolean()
+    startup_sound_tradesman_url = graphene.String()
+    message = graphene.String()
+
+    def mutate(
+        self,
+        info,
+        client_enabled=None,
+        client_audio_url=None,
+        client_audio_base64=None,
+        client_audio_filename=None,
+        clear_client_audio_file=False,
+        tradesman_enabled=None,
+        tradesman_audio_url=None,
+        tradesman_audio_base64=None,
+        tradesman_audio_filename=None,
+        clear_tradesman_audio_file=False,
+    ):
+        _require_admin(info)
+        from .models import SystemSetting
+
+        setting = SystemSetting.objects.first() or SystemSetting.objects.create()
+        update_fields = []
+
+        if client_enabled is not None:
+            setting.startup_sound_client_enabled = bool(client_enabled)
+            update_fields.append('startup_sound_client_enabled')
+
+        if clear_client_audio_file and setting.startup_sound_client_file:
+            setting.startup_sound_client_file.delete(save=False)
+            setting.startup_sound_client_file = None
+            update_fields.append('startup_sound_client_file')
+
+        if client_audio_base64:
+            _save_startup_sound_file(
+                setting,
+                'startup_sound_client_file',
+                client_audio_base64,
+                client_audio_filename,
+            )
+            update_fields.append('startup_sound_client_file')
+
+        if client_audio_url is not None:
+            cleaned = client_audio_url.strip()
+            if cleaned and not (cleaned.startswith('http://') or cleaned.startswith('https://')):
+                raise UserFacingError('La URL del sonido de App Cliente debe comenzar con http:// o https://')
+            setting.startup_sound_client_url = cleaned
+            update_fields.append('startup_sound_client_url')
+
+        if tradesman_enabled is not None:
+            setting.startup_sound_tradesman_enabled = bool(tradesman_enabled)
+            update_fields.append('startup_sound_tradesman_enabled')
+
+        if clear_tradesman_audio_file and setting.startup_sound_tradesman_file:
+            setting.startup_sound_tradesman_file.delete(save=False)
+            setting.startup_sound_tradesman_file = None
+            update_fields.append('startup_sound_tradesman_file')
+
+        if tradesman_audio_base64:
+            _save_startup_sound_file(
+                setting,
+                'startup_sound_tradesman_file',
+                tradesman_audio_base64,
+                tradesman_audio_filename,
+            )
+            update_fields.append('startup_sound_tradesman_file')
+
+        if tradesman_audio_url is not None:
+            cleaned = tradesman_audio_url.strip()
+            if cleaned and not (cleaned.startswith('http://') or cleaned.startswith('https://')):
+                raise UserFacingError('La URL del sonido de App Maestro debe comenzar con http:// o https://')
+            setting.startup_sound_tradesman_url = cleaned
+            update_fields.append('startup_sound_tradesman_url')
+
+        if update_fields:
+            setting.save(update_fields=list(dict.fromkeys(update_fields)))
+
+        req = getattr(info, 'context', None)
+        return UpdateStartupSoundSettings(
+            success=True,
+            startup_sound_client_enabled=setting.startup_sound_client_enabled,
+            startup_sound_client_url=setting.get_startup_sound_url('client', req),
+            startup_sound_tradesman_enabled=setting.startup_sound_tradesman_enabled,
+            startup_sound_tradesman_url=setting.get_startup_sound_url('tradesman', req),
+            message='Configuración de sonido de inicio actualizada.',
+        )
+
+
 class UnlinkTradesmanMunicipality(graphene.Mutation):
     """
     Desvincula un maestro de su municipalidad asociada.
@@ -4277,6 +4452,7 @@ class Mutation(graphene.ObjectType):
     update_municipality_registration_flag = UpdateMunicipalityRegistrationFlag.Field()
     update_quotes_feature_flag = UpdateQuotesFeatureFlag.Field()
     update_coverage_settings = UpdateCoverageSettings.Field()
+    update_startup_sound_settings = UpdateStartupSoundSettings.Field()
     toggle_christmas_campaign = ToggleChristmasCampaign.Field()
     toggle_seasonal_campaign = ToggleSeasonalCampaign.Field()
     register_user = RegisterUser.Field()

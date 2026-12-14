@@ -900,12 +900,74 @@ class SystemSetting(models.Model):
         help_text="Horario de atención que se mostrará en la sección de soporte de ambas aplicaciones."
     )
 
+    startup_sound_client_enabled = models.BooleanField(
+        default=False,
+        verbose_name="Activar sonido de inicio (App Cliente)",
+        help_text="Si está activo, la App Cliente reproducirá el sonido de bienvenida al llegar al Home."
+    )
+    startup_sound_client_file = models.FileField(
+        upload_to="startup_sounds/",
+        blank=True,
+        null=True,
+        verbose_name="Archivo de audio de inicio (App Cliente)",
+        help_text="Archivo de audio (.mp3, .wav, .m4a, .ogg, .aac). Tiene prioridad sobre la URL externa. Si se deja vacío junto con la URL, la app usará el sonido integrado por defecto."
+    )
+    startup_sound_client_url = models.URLField(
+        blank=True,
+        default="",
+        verbose_name="URL externa de sonido de inicio (App Cliente)",
+        help_text="Opcional: URL directa de un audio si no subes un archivo arriba."
+    )
+    startup_sound_tradesman_enabled = models.BooleanField(
+        default=False,
+        verbose_name="Activar sonido de inicio (App Maestro)",
+        help_text="Si está activo, la App Maestro reproducirá el sonido de bienvenida al llegar al Home."
+    )
+    startup_sound_tradesman_file = models.FileField(
+        upload_to="startup_sounds/",
+        blank=True,
+        null=True,
+        verbose_name="Archivo de audio de inicio (App Maestro)",
+        help_text="Archivo de audio (.mp3, .wav, .m4a, .ogg, .aac). Tiene prioridad sobre la URL externa. Si se deja vacío junto con la URL, la app usará el sonido integrado por defecto."
+    )
+    startup_sound_tradesman_url = models.URLField(
+        blank=True,
+        default="",
+        verbose_name="URL externa de sonido de inicio (App Maestro)",
+        help_text="Opcional: URL directa de un audio si no subes un archivo arriba."
+    )
+
     class Meta:
         verbose_name = "Configuración del Sistema"
         verbose_name_plural = "Configuración del Sistema"
 
     def __str__(self):
         return f"Configuración del Sistema (Suscripciones iOS: {'Activas' if self.subscriptions_enabled_ios else 'Inactivas'})"
+
+    def get_startup_sound_url(self, app_type='client', request=None):
+        """
+        Retorna la URL efectiva del sonido de inicio para la app indicada ('client' o 'tradesman').
+        Prioriza el archivo subido (FileField) y hace fallback a la URL externa.
+        """
+        from django.conf import settings as django_settings
+
+        is_tradesman = (app_type or '').lower() in ('tradesman', 'professional', 'maestro')
+        file_field = self.startup_sound_tradesman_file if is_tradesman else self.startup_sound_client_file
+        external_url = (
+            self.startup_sound_tradesman_url if is_tradesman else self.startup_sound_client_url
+        ) or ""
+
+        if file_field:
+            try:
+                raw_url = file_field.url
+                url = request.build_absolute_uri(raw_url) if request else raw_url
+                if not django_settings.DEBUG and url and url.startswith('http://'):
+                    url = url.replace('http://', 'https://', 1)
+                return url
+            except Exception:
+                pass
+
+        return external_url.strip()
 
     def is_subscription_enabled_for_version(self, platform='ios', app_version=None):
         """

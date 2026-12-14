@@ -2306,6 +2306,157 @@ class QuotesFeatureFlagTestCase(TestCase):
         self.assertFalse(res_cfg_off.data["appConfig"]["quotesEnabled"])
 
 
+class StartupSoundSettingsTestCase(TestCase):
+    def test_startup_sound_defaults_permissions_and_updates_independently(self):
+        import base64
+        import tempfile
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory, override_settings
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                app_config_query = """
+                query {
+                  appConfig {
+                    startupSoundClientEnabled
+                    startupSoundClientUrl
+                    startupSoundTradesmanEnabled
+                    startupSoundTradesmanUrl
+                  }
+                }
+                """
+                res_default = schema.execute(app_config_query)
+                self.assertIsNone(res_default.errors)
+                cfg = res_default.data["appConfig"]
+                self.assertFalse(cfg["startupSoundClientEnabled"])
+                self.assertEqual(cfg["startupSoundClientUrl"], "")
+                self.assertFalse(cfg["startupSoundTradesmanEnabled"])
+                self.assertEqual(cfg["startupSoundTradesmanUrl"], "")
+
+                regular_user = User.objects.create_user(
+                    username="regular_sound_user",
+                    email="regular_sound_user@test.com",
+                    password="password123",
+                    is_staff=False,
+                    is_superuser=False,
+                )
+                admin_user = User.objects.create_user(
+                    username="admin_sound_user",
+                    email="admin_sound_user@test.com",
+                    password="password123",
+                    is_staff=True,
+                    is_superuser=True,
+                )
+
+                mutation = """
+                mutation UpdateStartupSound(
+                  $clientEnabled: Boolean,
+                  $clientAudioUrl: String,
+                  $clientAudioBase64: String,
+                  $clientAudioFilename: String,
+                  $clearClientAudioFile: Boolean,
+                  $tradesmanEnabled: Boolean,
+                  $tradesmanAudioUrl: String,
+                  $tradesmanAudioBase64: String,
+                  $tradesmanAudioFilename: String,
+                  $clearTradesmanAudioFile: Boolean
+                ) {
+                  updateStartupSoundSettings(
+                    clientEnabled: $clientEnabled,
+                    clientAudioUrl: $clientAudioUrl,
+                    clientAudioBase64: $clientAudioBase64,
+                    clientAudioFilename: $clientAudioFilename,
+                    clearClientAudioFile: $clearClientAudioFile,
+                    tradesmanEnabled: $tradesmanEnabled,
+                    tradesmanAudioUrl: $tradesmanAudioUrl,
+                    tradesmanAudioBase64: $tradesmanAudioBase64,
+                    tradesmanAudioFilename: $tradesmanAudioFilename,
+                    clearTradesmanAudioFile: $clearTradesmanAudioFile
+                  ) {
+                    success
+                    startupSoundClientEnabled
+                    startupSoundClientUrl
+                    startupSoundTradesmanEnabled
+                    startupSoundTradesmanUrl
+                    message
+                  }
+                }
+                """
+
+                rf = RequestFactory()
+                anon_req = rf.post("/graphql/")
+                anon_req.user = AnonymousUser()
+                self.assertIsNotNone(
+                    schema.execute(mutation, variables={"clientEnabled": True}, context_value=anon_req).errors
+                )
+
+                non_admin_req = rf.post("/graphql/")
+                non_admin_req.user = regular_user
+                self.assertIsNotNone(
+                    schema.execute(mutation, variables={"clientEnabled": True}, context_value=non_admin_req).errors
+                )
+
+                admin_req = rf.post("/graphql/")
+                admin_req.user = admin_user
+
+                # Enable client with external URL while tradesman stays disabled
+                res_client_only = schema.execute(
+                    mutation,
+                    variables={
+                        "clientEnabled": True,
+                        "clientAudioUrl": "https://cdn.clanship.cl/sounds/client_welcome.mp3",
+                    },
+                    context_value=admin_req,
+                )
+                self.assertIsNone(res_client_only.errors)
+                data = res_client_only.data["updateStartupSoundSettings"]
+                self.assertTrue(data["success"])
+                self.assertTrue(data["startupSoundClientEnabled"])
+                self.assertEqual(data["startupSoundClientUrl"], "https://cdn.clanship.cl/sounds/client_welcome.mp3")
+                self.assertFalse(data["startupSoundTradesmanEnabled"])
+                self.assertEqual(data["startupSoundTradesmanUrl"], "")
+
+                # Upload base64 audio file for tradesman and enable tradesman
+                fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt "
+                b64_wav = "data:audio/wav;base64," + base64.b64encode(fake_wav).decode("ascii")
+                res_tradesman_file = schema.execute(
+                    mutation,
+                    variables={
+                        "tradesmanEnabled": True,
+                        "tradesmanAudioBase64": b64_wav,
+                        "tradesmanAudioFilename": "intro.wav",
+                    },
+                    context_value=admin_req,
+                )
+                self.assertIsNone(res_tradesman_file.errors)
+                tdata = res_tradesman_file.data["updateStartupSoundSettings"]
+                self.assertTrue(tdata["success"])
+                self.assertTrue(tdata["startupSoundTradesmanEnabled"])
+                self.assertIn("startup_sounds/startup_sound_tradesman_", tdata["startupSoundTradesmanUrl"])
+                self.assertTrue(tdata["startupSoundTradesmanUrl"].endswith(".wav"))
+
+                # Query appConfig confirms both apps reflect their independent settings
+                res_cfg = schema.execute(app_config_query, context_value=admin_req)
+                self.assertIsNone(res_cfg.errors)
+                self.assertTrue(res_cfg.data["appConfig"]["startupSoundClientEnabled"])
+                self.assertEqual(
+                    res_cfg.data["appConfig"]["startupSoundClientUrl"],
+                    "https://cdn.clanship.cl/sounds/client_welcome.mp3",
+                )
+                self.assertTrue(res_cfg.data["appConfig"]["startupSoundTradesmanEnabled"])
+                self.assertIn("startup_sounds/startup_sound_tradesman_", res_cfg.data["appConfig"]["startupSoundTradesmanUrl"])
+
+                # Clear uploaded file on tradesman -> falls back to empty URL
+                res_clear = schema.execute(
+                    mutation,
+                    variables={"clearTradesmanAudioFile": True},
+                    context_value=admin_req,
+                )
+                self.assertIsNone(res_clear.errors)
+                self.assertEqual(res_clear.data["updateStartupSoundSettings"]["startupSoundTradesmanUrl"], "")
+
+
+
 
 
 

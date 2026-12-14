@@ -170,6 +170,8 @@ class SystemSettingAdmin(ModelAdmin):
         'global_coverage_radius_km',
         'municipality_code_registration_enabled',
         'quotes_enabled',
+        'startup_sound_client_enabled',
+        'startup_sound_tradesman_enabled',
         'referral_program_active',
         'referral_target_count',
         'referral_reward_plan',
@@ -185,6 +187,8 @@ class SystemSettingAdmin(ModelAdmin):
         'global_coverage_radius_km',
         'municipality_code_registration_enabled',
         'quotes_enabled',
+        'startup_sound_client_enabled',
+        'startup_sound_tradesman_enabled',
     )
     fieldsets = (
         ('Cobertura y Radio de Búsqueda de Maestros', {
@@ -207,6 +211,21 @@ class SystemSettingAdmin(ModelAdmin):
         ('Cotizaciones (Feature Flag)', {
             'fields': ('quotes_enabled',),
             'description': 'Activa o desactiva la visibilidad del módulo de cotizaciones en las apps Cliente y Maestro.'
+        }),
+        ('Sonido de Inicio (Al llegar al Home)', {
+            'fields': (
+                'startup_sound_client_enabled',
+                'startup_sound_client_file',
+                'startup_sound_client_url',
+                'startup_sound_tradesman_enabled',
+                'startup_sound_tradesman_file',
+                'startup_sound_tradesman_url',
+            ),
+            'description': (
+                'Controla de forma independiente si las apps Cliente y Maestro reproducen un sonido de bienvenida '
+                'al llegar a la pantalla Home tras iniciar. Puedes subir un archivo de audio (.mp3, .wav, .m4a, .ogg, .aac) '
+                'o ingresar una URL externa; si ambos quedan vacíos y el sonido está activo, cada app reproducirá su sonido integrado por defecto.'
+            )
         }),
         ('Programa de Código de Asociados (Referidos)', {
             'fields': (
